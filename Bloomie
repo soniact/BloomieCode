@@ -1,0 +1,211 @@
+#include <SimpleDHT.h>       
+#include <Adafruit_NeoPixel.h> 
+
+// Pin 
+#define DHT_PIN 4           
+#define LDR_PIN A5          
+#define SOIL_PIN A4         
+#define LED_PIN 13          
+#define BUZZER_PIN 2        
+
+// Motors
+#define FR_IN1 9      
+#define FR_IN2 8      
+#define FL_IN1 10     
+#define FL_IN2 11     
+#define RR_IN1 3      
+#define RR_IN2 5      
+#define RL_IN1 6      
+#define RL_IN2 7      
+
+// Calibration
+#define RAW_SECCO 439 
+#define RAW_BAGNATO 175 
+
+// Neopixel e Dht
+#define NUMPIXELS 64 
+Adafruit_NeoPixel pixels(NUMPIXELS, LED_PIN, NEO_GRB + NEO_KHZ800);
+SimpleDHT22 dht22(DHT_PIN); 
+
+const int VELOCITA_MOTORI = 180; 
+
+// Bitmaps-
+const uint16_t happyFace[8] = { 0b00000000, 0b01000010, 0b10100101, 0b00000000, 0b00000000, 0b10000001, 0b01000010, 0b00111100 };
+const uint16_t neutralFace[8] = { 0b00000000, 0b01000010, 0b01000010, 0b00000000, 0b00000000, 0b01000010, 0b00111100, 0b00000000 };
+const uint16_t sadFace[8] = { 0b00000000, 0b01000010, 0b01000010, 0b00000000, 0b00000000, 0b00111100, 0b01000010, 0b10000001 };
+const uint16_t loveFace[8] = { 0b00000000, 0b01100110, 0b10011001, 0b10000001, 0b10000001, 0b01000010, 0b00100100, 0b00011000 };
+
+// Global Variables
+bool isSleeping = false; 
+float temperatureC = 0, airHumidity = 0;
+int lightValueRaw = 0, soilPercent = 0; 
+enum Emotion { NEUTRAL, HAPPY, SAD, LOVE };
+Emotion currentMood = NEUTRAL;
+Emotion lastMood = NEUTRAL;
+bool hasMovedForCurrentState = false;
+
+// Notes
+#define NOTE_G3 196
+#define NOTE_C5 523
+#define NOTE_E5 659
+#define NOTE_G5 784
+
+// Functions
+void drawPixel(int x, int y, uint32_t color) {
+  if (x >= 0 && x < 8 && y >= 0 && y < 8) {
+    int index = (y % 2 == 0) ? (y * 8) + x : (y * 8) + (7 - x);
+    pixels.setPixelColor(index, color);
+  }
+}
+
+void drawFace(const uint16_t face[], uint32_t color) {
+  for (int y = 0; y < 8; y++) {
+    for (int x = 0; x < 8; x++) {
+      if (bitRead(face[y], 7 - x)) drawPixel(7 - y, x, color); 
+    }
+  }
+}
+
+void mostraFacciaCorrente() {
+  pixels.clear();
+  if (isSleeping) { pixels.show(); return; }
+  uint32_t white = pixels.Color(255, 255, 255);
+  uint32_t pink = pixels.Color(255, 0, 100);
+  if (currentMood == HAPPY) drawFace(happyFace, white);
+  else if (currentMood == NEUTRAL) drawFace(neutralFace, white);
+  else if (currentMood == SAD) drawFace(sadFace, white);
+  else if (currentMood == LOVE) drawFace(loveFace, pink);
+  pixels.show();
+}
+
+void moveStop() {
+  analogWrite(RL_IN1, 0); analogWrite(RL_IN2, 0);
+  analogWrite(RR_IN1, 0); analogWrite(RR_IN2, 0);
+  analogWrite(FL_IN1, 0); analogWrite(FL_IN2, 0);
+  analogWrite(FR_IN1, 0); analogWrite(FR_IN2, 0);
+  delay(200); 
+}
+
+void driveMotor(int in1, int in2, int speed, bool forward) {
+  if (forward) { analogWrite(in1, speed); analogWrite(in2, 0); }
+  else { analogWrite(in1, 0); analogWrite(in2, speed); }
+}
+
+void scodinzola(int ripetizioni, int velocita) {
+  for (int i = 0; i < ripetizioni; i++) {
+    driveMotor(RL_IN1, RL_IN2, velocita, true);  driveMotor(FL_IN1, FL_IN2, velocita, true);
+    driveMotor(RR_IN1, RR_IN2, velocita, false); driveMotor(FR_IN1, FR_IN2, velocita, false);
+    delay(200);
+    moveStop();
+    driveMotor(RL_IN1, RL_IN2, velocita, false); driveMotor(FL_IN1, FL_IN2, velocita, false);
+    driveMotor(RR_IN1, RR_IN2, velocita, true);  driveMotor(FR_IN1, FR_IN2, velocita, true);
+    delay(200);
+    moveStop();
+  }
+}
+
+void avantiIndietro(int ripetizioni, int velocita) {
+  for (int i = 0; i < ripetizioni; i++) {
+    driveMotor(RL_IN1, RL_IN2, velocita, true);  driveMotor(RR_IN1, RR_IN2, velocita, true);
+    driveMotor(FL_IN1, FL_IN2, velocita, true);  driveMotor(FR_IN1, FR_IN2, velocita, true);
+    delay(300);
+    moveStop();
+    driveMotor(RL_IN1, RL_IN2, velocita, false); driveMotor(RR_IN1, RR_IN2, velocita, false);
+    driveMotor(FL_IN1, FL_IN2, velocita, false); driveMotor(FR_IN1, FR_IN2, velocita, false);
+    delay(300);
+    moveStop();
+  }
+}
+
+void setup() {
+  Serial.begin(9600);
+  pinMode(RL_IN1, OUTPUT); pinMode(RL_IN2, OUTPUT);
+  pinMode(RR_IN1, OUTPUT); pinMode(RR_IN2, OUTPUT);
+  pinMode(FL_IN1, OUTPUT); pinMode(FL_IN2, OUTPUT);
+  pinMode(FR_IN1, OUTPUT); pinMode(FR_IN2, OUTPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+  pixels.begin(); pixels.setBrightness(50); pixels.show();
+  Serial.println("BLOOMIE_READY");
+}
+
+void loop() {
+  if (Serial.available() > 0) {
+    char input = Serial.read();
+    if (input == 'L' || input == 'l') {
+      if (!isSleeping) {
+        currentMood = LOVE;
+        Serial.println("amore");
+        mostraFacciaCorrente();
+        int cuteTune[] = {NOTE_E5, NOTE_G5, NOTE_E5, NOTE_G5, (int)NOTE_C5*2};
+        for(int i=0; i<5; i++) { tone(BUZZER_PIN, cuteTune[i], 80); delay(120); }
+        noTone(BUZZER_PIN);
+        scodinzola(4, 200); 
+        hasMovedForCurrentState = true; 
+      }
+    } 
+    else if (input == 'S' || input == 's') {
+      isSleeping = true; moveStop(); Serial.println("status||sleeping");
+    } 
+    else if (input == 'A' || input == 'a') {
+      isSleeping = false; hasMovedForCurrentState = false; Serial.println("status||awake");
+    }
+  }
+
+  if (!isSleeping) {
+    dht22.read2(DHT_PIN, &temperatureC, &airHumidity, NULL);
+    lightValueRaw = constrain(1023 - analogRead(LDR_PIN), 0, 1023); 
+    soilPercent = constrain(map(analogRead(SOIL_PIN), RAW_SECCO, RAW_BAGNATO, 0, 100), 0, 100); 
+    int lightPercent = map(lightValueRaw, 0, 1023, 0, 100);
+
+    //Mood logic
+    lastMood = currentMood;
+
+    // Definiamo SAD (Bad) usando le soglie Sansevieria dell'app
+    bool isSad = (lightPercent < 20 || lightPercent > 80 || soilPercent < 5 || soilPercent > 60 || temperatureC < 10 || temperatureC > 32 || airHumidity < 30 || airHumidity > 70);
+    
+    // Definiamo HAPPY (Good) usando le soglie Sansevieria dell'app
+    bool isHappy = (lightPercent >= 40 && lightPercent <= 75 && soilPercent >= 10 && soilPercent <= 40);
+
+    if (currentMood != LOVE) { // Non sovrascrivere l'amore se è attivo
+        if (isSad) currentMood = SAD;
+        else if (isHappy) currentMood = HAPPY;
+        else currentMood = NEUTRAL;
+    }
+    
+    if (currentMood != lastMood) hasMovedForCurrentState = false;
+
+    // Movement
+    if (!hasMovedForCurrentState) {
+      mostraFacciaCorrente(); 
+      if (currentMood == HAPPY) {
+        tone(BUZZER_PIN, NOTE_C5, 100); delay(150); noTone(BUZZER_PIN);
+        scodinzola(2, VELOCITA_MOTORI);
+        hasMovedForCurrentState = true;
+      } 
+      else if (currentMood == SAD) {
+        tone(BUZZER_PIN, NOTE_G3, 400); delay(450); noTone(BUZZER_PIN);
+        avantiIndietro(2, 150);
+        hasMovedForCurrentState = true;
+      }
+    }
+    mostraFacciaCorrente();
+
+    // Clean data for protopie
+    Serial.print("light||"); Serial.println(lightPercent);
+    Serial.print("soil||");  Serial.println(soilPercent);
+    Serial.print("temp||");  Serial.println(temperatureC, 0);
+    Serial.print("air||");   Serial.println(airHumidity, 0);
+    
+    // Mood output
+    Serial.print("mood||");
+    if (currentMood == HAPPY) Serial.println("happy");
+    else if (currentMood == SAD) Serial.println("sad");
+    else if (currentMood == LOVE) Serial.println("love");
+    else Serial.println("neutral");
+
+  } else {
+    moveStop(); pixels.clear(); pixels.show();
+  }
+
+  delay(2000); 
+}
